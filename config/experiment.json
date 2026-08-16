@@ -1,0 +1,41 @@
+{
+  "primary_task": "48-hour newly clinically recognized critical deterioration",
+  "prediction_unit": "patient-day landmark",
+  "independent_split_unit": "patient",
+  "cohort": {
+    "raw_patients": 1784,
+    "eligible_patients": 1746,
+    "event_positive_patients": 158,
+    "eligible_landmarks": 6918,
+    "positive_landmarks": 208,
+    "landmark_prevalence": 0.03006649320612894
+  },
+  "evaluation": {
+    "outer_folds": 4,
+    "repeats": 5,
+    "stratification": "patient-level primary event",
+    "seed": 20260816,
+    "patient_disjoint": true
+  },
+  "model_selection": "Fixed low-complexity configurations; no broad outcome-driven hyperparameter search.",
+  "calibration": {
+    "method": "Platt scaling",
+    "inner_folds": 3,
+    "threshold_target_sensitivity": 0.9
+  },
+  "calendar_year": "Retained as metadata only; not used to define train/validation/test splits and not used as a predictor.",
+  "primary_model": "Full care-aware LightGBM",
+  "comparators": [
+    "Static logistic regression",
+    "Static LightGBM",
+    "Latest-state LightGBM",
+    "Latest-state plus short-trend LightGBM",
+    "Dynamic-value LightGBM",
+    "Dynamic plus observation-process LightGBM",
+    "Compact care-aware LightGBM",
+    "Patient-balanced full LightGBM",
+    "MaskedGRU"
+  ],
+  "endpoint_time_semantics": "Event date is the date of clinical recognition/documentation, not an asserted biological onset time.",
+  "deployment_claim": "Risk stratification/prioritization only; not an autonomous clinical alarm."
+}

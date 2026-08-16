@@ -1,0 +1,8 @@
+model,candidate_features
+lgb_static,103
+lgb_last,181
+lgb_last_trend,337
+lgb_dynamic,807
+lgb_obs,1041
+lgb_compact_care,503
+lgb_full,1207

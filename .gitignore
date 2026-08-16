@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# OS/editor
+.DS_Store
+._*
+.vscode/
+.idea/
+
+# Private clinical data
+data/raw/
+data/converted/
+*.xls
+*.xlsx
+
+# Patient-level or model artifacts
+artifacts/*
+!artifacts/README.md
+*.pkl
+*.parquet
+*.joblib
+*.cbm
+*.pt
+*.pth
+
+# Logs / local outputs
+*.log
+logs/
+
+# Submission build products
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.out
+*.synctex.gz

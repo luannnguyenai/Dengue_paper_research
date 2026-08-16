@@ -1,0 +1,94 @@
+{
+  "mean_repeat_spearman": 0.9448358039135998,
+  "min_repeat_spearman": 0.9334678131739693,
+  "mean_top20_overlap": 18.9,
+  "group_shares": {
+    "dynamic_values": 0.7605926640079848,
+    "static_bio": 0.08608626723626919,
+    "static_care": 0.0685971525805983,
+    "treatment_process": 0.04425913720968515,
+    "observation_process": 0.040464778965462564
+  },
+  "top_concepts": [
+    {
+      "concept": "lab_AST",
+      "mean_abs_shap": 0.4684878351718898
+    },
+    {
+      "concept": "clin_PULSE",
+      "mean_abs_shap": 0.30372734906676213
+    },
+    {
+      "concept": "lab_LUC",
+      "mean_abs_shap": 0.2908587275011549
+    },
+    {
+      "concept": "hc_admit_unit",
+      "mean_abs_shap": 0.27935327850622077
+    },
+    {
+      "concept": "lab_DTCS",
+      "mean_abs_shap": 0.2757319620223815
+    },
+    {
+      "concept": "clin_MAP",
+      "mean_abs_shap": 0.2683596845877718
+    },
+    {
+      "concept": "lab_PLT",
+      "mean_abs_shap": 0.2584567203881477
+    },
+    {
+      "concept": "lab_NEU",
+      "mean_abs_shap": 0.24634191831876123
+    },
+    {
+      "concept": "lab_LYM",
+      "mean_abs_shap": 0.23880804405815043
+    },
+    {
+      "concept": "lab_HCT",
+      "mean_abs_shap": 0.18448978753122344
+    },
+    {
+      "concept": "lab_CREATININ",
+      "mean_abs_shap": 0.16537042177870134
+    },
+    {
+      "concept": "lab_WBC",
+      "mean_abs_shap": 0.1602496364055726
+    },
+    {
+      "concept": "lab_RBC",
+      "mean_abs_shap": 0.1547992353365154
+    },
+    {
+      "concept": "lab_TQINR",
+      "mean_abs_shap": 0.14935771836079675
+    },
+    {
+      "concept": "lab_K",
+      "mean_abs_shap": 0.13973360079463532
+    },
+    {
+      "concept": "clin_NĐ cao nhất",
+      "mean_abs_shap": 0.1331752371033539
+    },
+    {
+      "concept": "lab_APTT",
+      "mean_abs_shap": 0.12929758167654568
+    },
+    {
+      "concept": "lab_NA",
+      "mean_abs_shap": 0.12148866723840701
+    },
+    {
+      "concept": "tx_resp_level",
+      "mean_abs_shap": 0.11208363033758603
+    },
+    {
+      "concept": "lab_ALT",
+      "mean_abs_shap": 0.10235845655608286
+    }
+  ]
+}
