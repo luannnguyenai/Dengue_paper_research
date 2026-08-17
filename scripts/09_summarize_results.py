@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import average_precision_score, brier_score_loss, log_loss, roc_auc_score
 
 MODELS = [
@@ -16,10 +17,14 @@ MODELS = [
     ("lgb_last_trend", "Latest state + short trend"),
     ("lgb_dynamic", "Dynamic values"),
     ("lgb_obs", "Dynamic + observation process"),
+    ("lgb_obs_static_care", "Dynamic + obs + admission care context"),
+    ("lgb_obs_treatment", "Dynamic + obs + treatment history"),
     ("lgb_compact_care", "Compact care-aware"),
+    ("lgb_full_lagged_care_only", "Full care-aware (lagged care only)"),
     ("lgb_full", "Full care-aware"),
     ("lgb_full_patient_weighted", "Full patient-weighted"),
-    ("masked_gru", "MaskedGRU"),
+    ("masked_gru", "MaskedGRU (dynamic-matched)"),
+    ("masked_gru_care", "MaskedGRU (care-matched)"),
 ]
 
 
@@ -35,6 +40,13 @@ def metric_row(y, p):
 
 
 def ece(y, p, bins=10):
+    """Equal-width expected calibration error.
+
+    Retained for continuity with the originally reported value, but it is weakly
+    informative at this prevalence: predicted risks are almost all below 0.1, so
+    nearly all mass falls in the first of ten equal-width bins and the statistic
+    collapses towards |mean(y) - mean(p)|. Report `ece_quantile` alongside it.
+    """
     y = np.asarray(y, int)
     p = np.asarray(p, float)
     edges = np.linspace(0, 1, bins + 1)
@@ -44,6 +56,45 @@ def ece(y, p, bins=10):
         if mask.any():
             value += mask.mean() * abs(y[mask].mean() - p[mask].mean())
     return float(value)
+
+
+def ece_quantile(y, p, bins=10):
+    """Expected calibration error over equal-count (decile) bins.
+
+    This is the calibration statistic that is actually informative for a ~3%
+    prevalence task, because every bin receives the same number of landmarks.
+    """
+    y = np.asarray(y, int)
+    p = np.asarray(p, float)
+    if len(p) == 0:
+        return float("nan")
+    edges = np.unique(np.quantile(p, np.linspace(0, 1, bins + 1)))
+    if len(edges) < 3:
+        return float(abs(y.mean() - p.mean()))
+    assignment = np.clip(np.searchsorted(edges, p, side="right") - 1, 0, len(edges) - 2)
+    value = 0.0
+    for b in range(len(edges) - 1):
+        mask = assignment == b
+        if mask.any():
+            value += mask.mean() * abs(y[mask].mean() - p[mask].mean())
+    return float(value)
+
+
+def calibration_line(y, p):
+    """Cox calibration intercept and slope from a logistic refit on the logit scale.
+
+    Slope near 1 and intercept near 0 indicate calibration-in-the-large and
+    calibration-in-the-small; unlike a binned ECE this does not depend on how the
+    probability axis is partitioned.
+    """
+    y = np.asarray(y, int)
+    p = np.clip(np.asarray(p, float), 1e-6, 1 - 1e-6)
+    logit = np.log(p / (1 - p)).reshape(-1, 1)
+    if len(np.unique(y)) < 2:
+        return float("nan"), float("nan")
+    model = LogisticRegression(C=1e6, solver="lbfgs", max_iter=1000)
+    model.fit(logit, y)
+    return float(model.intercept_[0]), float(model.coef_[0, 0])
 
 
 def bootstrap_summary(values):
@@ -147,46 +198,88 @@ def main():
     groups = {pid: group.index.to_numpy() for pid, group in averaged.groupby("pid", sort=False)}
     pids = np.array(list(groups.keys()), dtype=object)
     y = averaged["y48_any"].astype(int).to_numpy()
+    # Every model that the manuscripts quote an interval for must appear here.
+    # `lgb_last`, `lgb_obs` and `masked_gru` were previously omitted, which made
+    # three quoted intervals impossible to regenerate from this script.
     key_models = [
-        "lgb_static", "lgb_dynamic", "lgb_last_trend", "lgb_compact_care", "lgb_full", "lgb_full_patient_weighted"
+        "lgb_static",
+        "lgb_last",
+        "lgb_last_trend",
+        "lgb_dynamic",
+        "lgb_obs",
+        "lgb_obs_static_care",
+        "lgb_obs_treatment",
+        "lgb_compact_care",
+        "lgb_full_lagged_care_only",
+        "lgb_full",
+        "lgb_full_patient_weighted",
+        "masked_gru",
     ]
     key_models = [model for model in key_models if f"p_{model}" in averaged]
     bootstrap = {model: {"auprc": [], "auroc": [], "brier": []} for model in key_models}
-    deltas = {
-        "full_minus_static": [],
-        "full_minus_dynamic": [],
-        "full_minus_last_trend": [],
-        "full_minus_compact": [],
-        "weighted_minus_full": [],
-    }
 
+    # (name, a, b) -> the contrast is a minus b.
+    contrasts = [
+        ("full_minus_static", "lgb_full", "lgb_static"),
+        ("full_minus_last", "lgb_full", "lgb_last"),
+        ("last_trend_minus_last", "lgb_last_trend", "lgb_last"),
+        ("dynamic_minus_last_trend", "lgb_dynamic", "lgb_last_trend"),
+        ("obs_minus_dynamic", "lgb_obs", "lgb_dynamic"),
+        # Decomposition of the care increment into its two constituent parts.
+        ("static_care_minus_obs", "lgb_obs_static_care", "lgb_obs"),
+        ("treatment_minus_obs", "lgb_obs_treatment", "lgb_obs"),
+        ("full_minus_static_care_arm", "lgb_full", "lgb_obs_static_care"),
+        ("full_minus_treatment_arm", "lgb_full", "lgb_obs_treatment"),
+        ("lagged_care_only_minus_full", "lgb_full_lagged_care_only", "lgb_full"),
+        ("full_minus_dynamic", "lgb_full", "lgb_dynamic"),
+        ("full_minus_last_trend", "lgb_full", "lgb_last_trend"),
+        ("full_minus_compact", "lgb_full", "lgb_compact_care"),
+        ("weighted_minus_full", "lgb_full_patient_weighted", "lgb_full"),
+        ("gru_minus_full", "masked_gru", "lgb_full"),
+        ("gru_minus_dynamic", "masked_gru", "lgb_dynamic"),
+        ("gru_minus_obs", "masked_gru", "lgb_obs"),
+    ]
+    contrasts = [c for c in contrasts if c[1] in key_models and c[2] in key_models]
+    deltas = {name: [] for name, _, _ in contrasts}
+
+    probability_matrix = {model: averaged[f"p_{model}"].to_numpy(float) for model in key_models}
     for _ in range(1000):
         sampled_pids = rng.choice(pids, size=len(pids), replace=True)
         index = np.concatenate([groups[pid] for pid in sampled_pids])
         y_boot = y[index]
         ap = {}
         for model in key_models:
-            p = averaged[f"p_{model}"].to_numpy(float)[index]
+            p = probability_matrix[model][index]
             ap[model] = average_precision_score(y_boot, p)
             bootstrap[model]["auprc"].append(ap[model])
             bootstrap[model]["auroc"].append(roc_auc_score(y_boot, p))
             bootstrap[model]["brier"].append(brier_score_loss(y_boot, p))
-        if "lgb_full" in ap and "lgb_static" in ap:
-            deltas["full_minus_static"].append(ap["lgb_full"] - ap["lgb_static"])
-        if "lgb_full" in ap and "lgb_dynamic" in ap:
-            deltas["full_minus_dynamic"].append(ap["lgb_full"] - ap["lgb_dynamic"])
-        if "lgb_full" in ap and "lgb_last_trend" in ap:
-            deltas["full_minus_last_trend"].append(ap["lgb_full"] - ap["lgb_last_trend"])
-        if "lgb_full" in ap and "lgb_compact_care" in ap:
-            deltas["full_minus_compact"].append(ap["lgb_full"] - ap["lgb_compact_care"])
-        if "lgb_full_patient_weighted" in ap and "lgb_full" in ap:
-            deltas["weighted_minus_full"].append(ap["lgb_full_patient_weighted"] - ap["lgb_full"])
+        for name, a, b in contrasts:
+            deltas[name].append(ap[a] - ap[b])
 
     patient_bootstrap = {
         model: {metric: bootstrap_summary(values) for metric, values in metrics.items()}
         for model, metrics in bootstrap.items()
     }
-    pairwise_bootstrap = {name: bootstrap_summary(values) for name, values in deltas.items() if values}
+    # Report the plug-in delta as the point estimate and the resampled quantiles as
+    # the interval. The bootstrap mean is retained only as a bias diagnostic: it
+    # sits systematically above the plug-in value for AUPRC, so quoting it as the
+    # point estimate makes the delta column inconsistent with the metric table.
+    pairwise_bootstrap = {}
+    for name, a, b in contrasts:
+        values = deltas[name]
+        if not values:
+            continue
+        summary = bootstrap_summary(values)
+        plug_in = float(
+            average_precision_score(y, probability_matrix[a]) - average_precision_score(y, probability_matrix[b])
+        )
+        pairwise_bootstrap[name] = {
+            "plug_in": plug_in,
+            "ci95": summary["ci95"],
+            "bootstrap_mean": summary["mean"],
+            "bootstrap_bias": summary["mean"] - plug_in,
+        }
     (results_dir / "patient_bootstrap.json").write_text(json.dumps(patient_bootstrap, indent=2), encoding="utf-8")
     (results_dir / "pairwise_bootstrap.json").write_text(json.dumps(pairwise_bootstrap, indent=2), encoding="utf-8")
 
@@ -205,12 +298,16 @@ def main():
             fn = int(((pred == 0) & (y_fold == 1)).sum())
             tn = int(((pred == 0) & (y_fold == 0)).sum())
             fp = int(((pred == 1) & (y_fold == 0)).sum())
+            intercept, slope = calibration_line(y_fold, p_fold)
             calibration_rows.append(
                 {
                     "repeat": repeat,
                     "fold": fold,
                     "brier": brier_score_loss(y_fold, p_fold),
                     "ece10": ece(y_fold, p_fold),
+                    "ece10_quantile": ece_quantile(y_fold, p_fold),
+                    "calibration_intercept": intercept,
+                    "calibration_slope": slope,
                     "threshold": threshold,
                     "sensitivity": tp / max(tp + fn, 1),
                     "specificity": tn / max(tn + fp, 1),
@@ -260,6 +357,44 @@ def main():
         ]
     ).to_csv(results_dir / "cohort_summary.csv", index=False)
 
+    # Decompose landmark attrition. Both filters are exclusions that depend on
+    # information unavailable at the cutoff, so their size has to be reportable:
+    #  * valid_primary==0 drops every landmark of a patient who is flagged positive
+    #    for a component but whose event date is missing (an outcome-dependent
+    #    exclusion);
+    #  * valid_48==0 drops landmarks whose 48-hour window is not fully covered by
+    #    the observed admission, i.e. the last two cutoffs before discharge or
+    #    death. At deployment this is not knowable at the cutoff.
+    primary_ok = dataset["valid_primary"].astype(bool)
+    window_ok = dataset["valid_48"].astype(bool)
+    attrition = [
+        {
+            "stage": "all_constructed_landmarks",
+            "landmarks": int(len(dataset)),
+            "patients": int(dataset["pid"].nunique()),
+            "positive_landmarks": int(dataset["y48_any"].sum()),
+        },
+        {
+            "stage": "dropped_undated_component_event",
+            "landmarks": int((~primary_ok).sum()),
+            "patients": int(dataset.loc[~primary_ok, "pid"].nunique()),
+            "positive_landmarks": int(dataset.loc[~primary_ok, "y48_any"].sum()),
+        },
+        {
+            "stage": "dropped_incomplete_48h_window",
+            "landmarks": int((primary_ok & ~window_ok).sum()),
+            "patients": int(dataset.loc[primary_ok & ~window_ok, "pid"].nunique()),
+            "positive_landmarks": int(dataset.loc[primary_ok & ~window_ok, "y48_any"].sum()),
+        },
+        {
+            "stage": "eligible_primary_analysis_set",
+            "landmarks": int(len(eligible)),
+            "patients": int(eligible["pid"].nunique()),
+            "positive_landmarks": int(eligible["y48_any"].sum()),
+        },
+    ]
+    pd.DataFrame(attrition).to_csv(results_dir / "landmark_attrition.csv", index=False)
+
     # Candidate representation sizes before fold-specific pruning.
     manifest = json.loads((work_dir / "feature_manifest.json").read_text(encoding="utf-8"))
     last = [c for c in manifest["dynamic_values"] if c.endswith("__last")]
@@ -274,11 +409,30 @@ def main():
         "lgb_last_trend": manifest["static_bio"] + recent,
         "lgb_dynamic": manifest["static_bio"] + manifest["dynamic_values"],
         "lgb_obs": manifest["static_bio"] + manifest["dynamic_values"] + manifest["observation_process"],
+        "lgb_obs_static_care": (
+            manifest["static_bio"]
+            + manifest["dynamic_values"]
+            + manifest["observation_process"]
+            + manifest["static_care"]
+        ),
+        "lgb_obs_treatment": (
+            manifest["static_bio"]
+            + manifest["dynamic_values"]
+            + manifest["observation_process"]
+            + manifest["treatment_process"]
+        ),
         "lgb_compact_care": (
             manifest["static_bio"]
             + recent
             + manifest["static_care"]
             + manifest["treatment_process"]
+        ),
+        "lgb_full_lagged_care_only": (
+            manifest["static_bio"]
+            + manifest["dynamic_values"]
+            + manifest["observation_process"]
+            + manifest["static_care"]
+            + [c for c in manifest["treatment_process"] if not c.endswith("__today")]
         ),
         "lgb_full": (
             manifest["static_bio"]

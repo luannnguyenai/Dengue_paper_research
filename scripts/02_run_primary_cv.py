@@ -37,6 +37,25 @@ def main():
         print(f"skip: {output} exists")
         return
 
+    # Scripts 03-06 and the calibration step append their own prediction columns to
+    # this same file. Rebuilding it from scratch under --overwrite would silently
+    # drop them, so carry the downstream columns across instead of losing them.
+    carried = None
+    if output.exists():
+        existing = pd.read_pickle(output)
+        produced_here = {
+            "p_logistic_static", "p_lgb_static", "p_lgb_dynamic", "p_lgb_obs", "p_lgb_full",
+        }
+        extra = [
+            c
+            for c in existing.columns
+            if (c.startswith("p_") or c.startswith("pc_") or c.startswith("thr_"))
+            and c not in produced_here
+        ]
+        if extra:
+            carried = existing[["pid", "prediction_date", *extra]].copy()
+            print(f"carrying forward downstream columns: {', '.join(extra)}")
+
     data, manifest = load_dataset(work_dir)
     landmarks = eligible_landmarks(data)
     patients = patient_table(landmarks)
@@ -88,6 +107,9 @@ def main():
                 categorical,
                 maps,
             )
+
+    if carried is not None:
+        predictions = predictions.merge(carried, on=["pid", "prediction_date"], how="left")
 
     predictions.to_pickle(output)
     metrics = {

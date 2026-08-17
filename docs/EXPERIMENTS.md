@@ -30,13 +30,16 @@ No patient contributes landmarks to both training and held-out data within a fol
 
 `03_run_representation_ablations.py`
 
-Add three controlled representations using the same patient folds:
+Add controlled representations using the same patient folds:
 
 - latest state;
 - latest state + short trend;
-- compact care-aware representation.
+- compact care-aware representation;
+- `lgb_obs_static_care` — dynamic + observation + **admission-time care context only**;
+- `lgb_obs_treatment` — dynamic + observation + **in-admission treatment history only**;
+- `lgb_full_lagged_care_only` — full care-aware with the same-day `tx_*__today` columns removed.
 
-This experiment tests whether predictive utility comes from updated patient state, explicit short-term change, broader longitudinal summaries, or care context.
+This experiment tests whether predictive utility comes from updated patient state, explicit short-term change, broader longitudinal summaries, or care context. The last three arms exist because the headline `Full − Dynamic` increment adds admission-time care context and in-admission treatment together and therefore does not identify either; the final arm bounds the residual same-calendar-day channel. These were added after review and have not yet been run on the private data.
 
 ## 4. Landmark-weighting sensitivity
 
@@ -60,6 +63,8 @@ Within each outer training fold:
 `06_run_masked_gru.py`
 
 Train a fixed lightweight MaskedGRU using seven-day values, observation masks, time gaps, and static covariates. It is a comparator, not a proposed architecture.
+
+As reported, its static branch receives `static_bio` only and its sequence branch is capped at 48 variables, so it is information-matched to **Dynamic / Dynamic+Obs**, not to Full care-aware. `run_all.sh` also runs a care-matched variant into `p_masked_gru_care` via `--static-groups static_bio,static_care,treatment_process`.
 
 ## 7. Cross-fitted explainability audit
 
@@ -87,4 +92,16 @@ Generate only privacy-safe aggregate metrics and figures. Patient-level predicti
 
 `10_make_figures.py`
 
-Regenerate the final PNG/PDF figures from aggregate result tables only. No patient-level data are required for this step.
+Regenerate the final PNG/PDF figures from aggregate result tables only. No patient-level data are required for this step. Emits `task_protocol`, `information_ladder`, `model_performance`, `feature_efficiency`, `operating_point`, and `xai_group_share` (also written under the `xai_group_audit` name used by the manuscripts).
+
+## 11. Fold-level and pooled paired inference
+
+`11_paired_fold_inference.py`
+
+Compute per-repeat pooled single-fit summaries and paired differences across the 20 outer folds (paired *t* intervals, Wilcoxon signed-rank) for every representation contrast. Runs off `results/tables/` alone, so it is reproducible from the public repository. Use these intervals for any claim that one representation beats another, because the cross-fitted ensemble estimate averages five models and does not describe single-fit behaviour.
+
+## 12. Manuscript consistency check
+
+`12_check_manuscript_numbers.py`
+
+Assert that every value quoted in `main-2.tex` and `main-3.tex` matches the regenerated tables. Exits non-zero on any drift. Run before every submission; `run_all.sh` invokes it as its final step.

@@ -227,12 +227,20 @@ def build_dataset(raw_dir: Path | str = 'data/raw', converted_dir: Path | str = 
     # Outcomes
     event_specs={'bleeding':('Xuất huyết nặng','Ngày XH  nặng'),'liver':('Gan nặng','Ngày gan nặng'),'aki':('Tổn thương thận cấp','Ngày bắt đầu Suy thận'),
                  'cardiac':('Tổn thương tim','Ngày tổn thương tim'),'neuro':('Thể não','Ngày thể não'),'resp':('Suy hô hấp','Ngày suy hô hấp')}
-    s=summary.set_index('pid'); evt={}; unk={}
+    s=summary.set_index('pid'); evt={}; unk={}; RESP_MISSING_AS_NEGATIVE=[]
     for pid,r in s.iterrows():
         evt[pid]={}; unk[pid]={}
         for k,(fc,dc) in event_specs.items():
             f=yn(r.get(fc));
-            if k=='resp' and pd.isna(f): f=0. # user-confirmed 1023 / 761 binary endpoint
+            # The respiratory-failure flag was confirmed to be a complete binary field
+            # (1023 positive / 761 negative = 1784 records), so this branch should never
+            # fire. It is kept as an explicit, auditable default rather than an implicit
+            # one: if a future extract does contain missing values, treating them as
+            # negative would silently mislabel the most frequent component of the
+            # composite endpoint.
+            if k=='resp' and pd.isna(f):
+                RESP_MISSING_AS_NEGATIVE.append(pid)
+                f=0.
             dt=pd.to_datetime(r.get(dc),errors='coerce')
             evt[pid][k]=dt.normalize() if f==1 and pd.notna(dt) else pd.NaT; unk[pid][k]=bool(f==1 and pd.isna(dt))
     cr=clin.copy(); cr['pid']=cr.SUBJID.map(norm_id); cr['date']=pd.to_datetime(cr['Ngày khám'],errors='coerce').dt.normalize(); cr['ry']=cr['Suy hô hấp'].map(yn)
@@ -266,7 +274,22 @@ def build_dataset(raw_dir: Path | str = 'data/raw', converted_dir: Path | str = 
     obs=[c for c in featcols if c.startswith('obs_')]
     tx=[c for c in featcols if c.startswith('tx_')]
     timecols=[c for c in featcols if c.startswith('time_')]
-    manifest={'static_bio':static_bio,'static_care':static_care,'dynamic_values':dynval+timecols,'observation_process':obs,'treatment_process':tx,'primary_events':list(event_specs)}
+    # NOTE ON GROUP SEMANTICS (both manuscripts must describe these exactly):
+    #  * `static_care` is ADMISSION-TIME care/triage context (admitting unit, referral
+    #    treatment, baseline support), not in-admission treatment. It is therefore not
+    #    part of R0 even though R0 is a "static" representation, and the Full-minus-
+    #    Dynamic increment mixes it with `treatment_process`. Scripts 03/09 provide the
+    #    two separate arms needed to attribute that increment.
+    #  * `treatment_process` includes `*__today`, i.e. treatment recorded on the cutoff
+    #    day itself. That is available at the cutoff, but at calendar-day resolution it
+    #    is a residual channel by which same-day escalation can anticipate an event
+    #    documented the next day. `lgb_full_lagged_care_only` drops these columns.
+    #  * `timecols` (time_illness_day_pred, time_days_since_enroll) are packed into
+    #    `dynamic_values`, but the R1/R2/Compact builders select on the `__last`,
+    #    `__delta1` and `__slope2d` suffixes and therefore EXCLUDE them. R3/R4/R5
+    #    include them. Any Compact-versus-Full comparison consequently differs by these
+    #    two time-index features as well as by the rolling summaries.
+    manifest={'static_bio':static_bio,'static_care':static_care,'dynamic_values':dynval+timecols,'observation_process':obs,'treatment_process':tx,'time_index':timecols,'primary_events':list(event_specs)}
 
     try:
         data.to_parquet(OUT/'landmark_dataset.parquet',index=False); ds='landmark_dataset.parquet'
@@ -274,10 +297,24 @@ def build_dataset(raw_dir: Path | str = 'data/raw', converted_dir: Path | str = 
         data.to_pickle(OUT/'landmark_dataset.pkl'); ds='landmark_dataset.pkl'
     (OUT/'feature_manifest.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding='utf-8')
     audit={'n_patients':int(data.pid.nunique()),'n_landmarks':int(len(data)),'respiratory_binary_user_confirmed':{'positive':1023,'negative':761},
+           'respiratory_flag_missing_defaulted_negative':len(RESP_MISSING_AS_NEGATIVE),
            'known_event_dates':{k:int(sum(pd.notna(evt[p][k]) for p in evt)) for k in event_specs},'unknown_positive_event_dates':{k:int(sum(unk[p][k] for p in unk)) for k in event_specs},
            'primary_48h':{},'event_48h_positive_rows':{},'dataset_path':ds}
     _m=(data.valid_primary==1)&(data.valid_48==1)
     audit['primary_48h']={'rows':int(_m.sum()),'positive':int(data.loc[_m,'y48_any'].sum()),'eligible_patients':int(data.loc[_m,'pid'].nunique()),'positive_patients':int(data.loc[_m].groupby('pid')['y48_any'].max().sum())}
+    # Report both eligibility filters explicitly. Each removes landmarks using
+    # information that is not available at the cutoff, so their magnitude belongs in
+    # the manuscript flow diagram rather than in a code comment: valid_primary==0 is an
+    # outcome-dependent exclusion (component flagged positive with a missing date, which
+    # removes every landmark of that patient), and valid_48==0 removes the last two
+    # cutoffs before discharge or death because their 48-hour window is not fully
+    # observed.
+    _p=(data.valid_primary==1)
+    audit['landmark_attrition']={
+        'constructed_rows':int(len(data)),'constructed_patients':int(data.pid.nunique()),
+        'dropped_undated_component_event':{'rows':int((~_p).sum()),'patients':int(data.loc[~_p,'pid'].nunique()),'positive':int(data.loc[~_p,'y48_any'].sum())},
+        'dropped_incomplete_48h_window':{'rows':int((_p&(data.valid_48!=1)).sum()),'patients':int(data.loc[_p&(data.valid_48!=1),'pid'].nunique()),'positive':int(data.loc[_p&(data.valid_48!=1),'y48_any'].sum())},
+    }
     for k in event_specs:
         m=(data['valid_'+k]==1)&(data.valid_48==1); audit['event_48h_positive_rows'][k]={'rows':int(m.sum()),'positive':int(data.loc[m,'y48_'+k].sum())}
     (OUT/'dataset_audit.json').write_text(json.dumps(audit,ensure_ascii=False,indent=2,default=str),encoding='utf-8')
