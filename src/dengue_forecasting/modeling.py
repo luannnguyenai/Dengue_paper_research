@@ -6,7 +6,6 @@ from pathlib import Path
 import joblib
 import numpy as np
 import pandas as pd
-from lightgbm import LGBMClassifier
 from sklearn.compose import ColumnTransformer
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
@@ -108,6 +107,10 @@ def fit_lightgbm(
     seed: int,
     sample_weight: np.ndarray | None = None,
 ):
+    # Imported lazily so that dataset construction, fold splitting and the test
+    # suite do not require a working LightGBM/OpenMP build.
+    from lightgbm import LGBMClassifier
+
     x_train, x_test, used, categorical, category_maps = prepare_lightgbm(train, test, columns)
     y_train = train["y48_any"].astype(int).to_numpy()
     positive = max(int(y_train.sum()), 1)

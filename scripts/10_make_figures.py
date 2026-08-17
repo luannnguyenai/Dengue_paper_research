@@ -17,6 +17,106 @@ def save(fig, directory: Path, stem: str):
     plt.close(fig)
 
 
+def task_protocol_figure(figures: Path):
+    """Schematic of the landmark task and the patient-disjoint split unit.
+
+    Cited by both manuscripts as figures/task_protocol; it was previously missing
+    from the repository, so neither manuscript could compile.
+    """
+    fig, ax = plt.subplots(figsize=(7.6, 2.9))
+    ax.set_xlim(-0.4, 7.3)
+    ax.set_ylim(-1.6, 1.6)
+    ax.axis("off")
+
+    for day in range(7):
+        observed = day <= 4
+        ax.add_patch(
+            plt.Rectangle(
+                (day, 0.12), 0.86, 0.62,
+                facecolor="#d9e6f2" if observed else "#f2e0d9",
+                edgecolor="#5b7fa6" if observed else "#a6705b",
+                linewidth=1.1,
+            )
+        )
+        ax.text(day + 0.43, 0.43, f"$t{day - 4:+d}$" if day != 4 else "$t$",
+                ha="center", va="center", fontsize=8.5)
+
+    ax.annotate("", xy=(4.9, 1.02), xytext=(0.0, 1.02),
+                arrowprops=dict(arrowstyle="<->", lw=1.1, color="#5b7fa6"))
+    ax.text(2.45, 1.18, "features: all records documented on or before $t$",
+            ha="center", fontsize=8.5, color="#3f5f80")
+
+    ax.annotate("", xy=(6.86, 1.02), xytext=(5.0, 1.02),
+                arrowprops=dict(arrowstyle="<->", lw=1.1, color="#a6705b"))
+    ax.text(5.93, 1.18, "target: next 48 h", ha="center", fontsize=8.5, color="#804f3f")
+
+    ax.plot([4.93, 4.93], [-0.15, 0.95], color="black", lw=1.6)
+    ax.text(4.93, -0.34, "cutoff $t$", ha="center", fontsize=8.5)
+
+    ax.text(3.45, -0.72,
+            "$\\hat p_t = P\\left(Y_{t+1:t+2}=1 \\mid X_{\\leq t}\\right)$",
+            ha="center", va="center", fontsize=9.5)
+
+    ax.text(-0.35, -1.14, "Split / uncertainty unit:", fontsize=8.5, fontweight="bold")
+    ax.text(-0.35, -1.42,
+            "all landmarks of a patient stay in one fold; the bootstrap resamples patients",
+            fontsize=8)
+    save(fig, figures, "task_protocol")
+
+
+def information_ladder_figure(figures: Path, tables: Path):
+    """AUPRC across the nested information ladder.
+
+    Cited by both manuscripts as figures/information_ladder. Shows all three
+    summaries so the ensemble estimate is not read as single-fit performance.
+    """
+    ensemble = pd.read_csv(tables / "model_crossfitted_ensemble_summary.csv").set_index("model")
+    folds = pd.read_csv(tables / "model_fold_summary.csv").set_index("model")
+    pooled_path = tables / "model_repeat_summary.csv"
+    pooled = pd.read_csv(pooled_path).set_index("model") if pooled_path.exists() else None
+    cohort = pd.read_csv(tables / "cohort_summary.csv").iloc[0]
+
+    ladder = [
+        ("lgb_static", "$R_0$\nStatic"),
+        ("lgb_last", "$R_1$\nLatest"),
+        ("lgb_last_trend", "$R_2$\n+trend"),
+        ("lgb_dynamic", "$R_3$\nDynamic"),
+        ("lgb_obs", "$R_4$\n+obs"),
+        ("lgb_full", "$R_5$\nFull care"),
+        ("lgb_compact_care", "Compact\ncare-aware"),
+    ]
+    ladder = [(m, label) for m, label in ladder if m in ensemble.index]
+    x = np.arange(len(ladder))
+    fig, ax = plt.subplots(figsize=(7.6, 4.3))
+
+    ax.plot(x, [ensemble.loc[m, "auprc"] for m, _ in ladder], "o-", lw=1.5,
+            label="Cross-fitted ensemble (5 averaged OOF probabilities)")
+    ax.errorbar(
+        x,
+        [folds.loc[m, "auprc_mean"] for m, _ in ladder],
+        yerr=[folds.loc[m, "auprc_sd"] for m, _ in ladder],
+        fmt="s--", lw=1.2, capsize=3, alpha=0.85,
+        label="Mean $\\pm$ SD across 20 outer folds",
+    )
+    if pooled is not None:
+        ax.errorbar(
+            x,
+            [pooled.loc[m, "auprc_mean"] for m, _ in ladder],
+            yerr=[pooled.loc[m, "auprc_sd"] for m, _ in ladder],
+            fmt="^:", lw=1.2, capsize=3, alpha=0.85,
+            label="Per-repeat pooled OOF (single fit)",
+        )
+    ax.axhline(float(cohort["landmark_prevalence"]), ls="--", lw=1, color="grey",
+               label="Positive-landmark prevalence (3.01%)")
+
+    ax.set_xticks(x)
+    ax.set_xticklabels([label for _, label in ladder], fontsize=8.5)
+    ax.set_ylabel("AUPRC")
+    ax.set_title("Information ladder, 48-hour deterioration endpoint")
+    ax.legend(frameon=False, fontsize=8, loc="lower right")
+    save(fig, figures, "information_ladder")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Create paper-facing figures from aggregate result tables.")
     parser.add_argument("--results-dir", default="results/tables")
@@ -25,6 +125,9 @@ def main():
     tables = Path(args.results_dir)
     figures = Path(args.figures_dir)
     figures.mkdir(parents=True, exist_ok=True)
+
+    task_protocol_figure(figures)
+    information_ladder_figure(figures, tables)
 
     oof = pd.read_csv(tables / "model_crossfitted_ensemble_summary.csv").set_index("model")
     bootstrap = json.loads((tables / "patient_bootstrap.json").read_text())
@@ -102,6 +205,13 @@ def main():
         ax.text(value + 0.7, bar.get_y() + bar.get_height() / 2, f"{value:.1f}%", va="center", fontsize=9)
     ax.set_xlim(0, max(100 * xai["share_mean"]) + 10)
     save(fig, figures, "xai_group_share")
+    # Both manuscripts cite this panel as figures/xai_group_audit; emit that name
+    # too rather than leaving the citation dangling.
+    save_alias = figures / "xai_group_audit"
+    for suffix in (".png", ".pdf"):
+        (save_alias.with_suffix(suffix)).write_bytes(
+            (figures / f"xai_group_share{suffix}").read_bytes()
+        )
 
 
 if __name__ == "__main__":
